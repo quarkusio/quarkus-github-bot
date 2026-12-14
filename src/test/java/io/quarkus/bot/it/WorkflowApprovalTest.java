@@ -2,6 +2,7 @@ package io.quarkus.bot.it;
 
 import static io.quarkiverse.githubapp.testing.GitHubAppTesting.given;
 import static io.quarkus.bot.it.MockHelper.mockUser;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -90,6 +91,32 @@ public class WorkflowApprovalTest {
                 .then().github(mocks -> {
                     verify(pr(mocks)).listFiles();
                     verifyApproved(mocks);
+                });
+    }
+
+    @Test
+    void changeToAnAllowedFileAndANotAllowedFileShouldBeSoftRejected() throws Exception {
+        given().github(mocks -> {
+            mocks.configFile("quarkus-github-bot.yml")
+                    .fromString("""
+                            features: [ APPROVE_WORKFLOWS ]
+                            workflows:
+                                  rules:
+                                    - allow:
+                                        files:
+                                            - "**/*.adoc"
+                                      """);
+            setupMockQueriesAndCommits(mocks, "holly-cummins/bot-playground");
+            PagedIterable<GHPullRequestFileDetail> paths = MockHelper
+                    .mockPagedIterable(MockHelper.mockGHPullRequestFileDetail("docs/src/main/asciidoc/guide.adoc"),
+                            MockHelper.mockGHPullRequestFileDetail("core/src/main/java/Dangerous.java"));
+            when(pr(mocks).listFiles()).thenReturn(paths);
+        })
+                .when().payloadFromClasspath("/workflow-approval-needed.json")
+                .event(GHEvent.WORKFLOW_RUN)
+                .then().github(mocks -> {
+                    verify(pr(mocks)).listFiles();
+                    verifyNotApproved(mocks);
                 });
     }
 
@@ -380,6 +407,58 @@ public class WorkflowApprovalTest {
                 .event(GHEvent.WORKFLOW_RUN)
                 .then().github(mocks -> {
                     verifyApproved(mocks);
+                });
+    }
+
+    @Test
+    void veryLargeChangeToAnAllowedDirectoryShouldBeSoftRejected() throws Exception {
+        given().github(mocks -> {
+            mocks.configFile("quarkus-github-bot.yml")
+                    .fromString("""
+                            features: [ APPROVE_WORKFLOWS ]
+                            workflows:
+                                  rules:
+                                    - allow:
+                                        files:
+                                            - ./src
+                                      """);
+            setupMockQueriesAndCommits(mocks, "holly-cummins/bot-playground");
+            PagedIterable<GHPullRequestFileDetail> paths = MockHelper
+                    .mockPagedIterable(MockHelper.mockGHPullRequestFileDetail("./src/innocuous.java"));
+            lenient().when(pr(mocks).listFiles()).thenReturn(paths);
+            when(pr(mocks).getChangedFiles()).thenReturn(1001);
+        })
+                .when().payloadFromClasspath("/workflow-approval-needed.json")
+                .event(GHEvent.WORKFLOW_RUN)
+                .then().github(mocks -> {
+                    verifyNotApproved(mocks);
+                });
+    }
+
+    @Test
+    void veryLargeChangeFromAnEstablishedUserShouldBeSoftRejected() throws Exception {
+        given().github(mocks -> {
+            mocks.configFile("quarkus-github-bot.yml")
+                    .fromString("""
+                            features: [ APPROVE_WORKFLOWS ]
+                            workflows:
+                                  rules:
+                                    - allow:
+                                        users:
+                                          minContributions: 5
+                                      """);
+            setupMockQueriesAndCommits(mocks, "holly-cummins/bot-playground");
+            setupMockUsers(mocks, "holly-cummins/bot-playground");
+            GHRepositoryStatistics.ContributorStats contributorStats = mocks.repository("holly-cummins/bot-playground")
+                    .getStatistics()
+                    .getContributorStats().iterator().next();
+            when(contributorStats.getTotal()).thenReturn(20);
+            when(pr(mocks).getChangedFiles()).thenReturn(1001);
+        })
+                .when().payloadFromClasspath("/workflow-approval-needed.json")
+                .event(GHEvent.WORKFLOW_RUN)
+                .then().github(mocks -> {
+                    verifyNotApproved(mocks);
                 });
     }
 

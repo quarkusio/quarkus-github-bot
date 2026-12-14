@@ -29,6 +29,10 @@ class ApproveWorkflow {
 
     private static final Logger LOG = Logger.getLogger(ApproveWorkflow.class);
 
+    // GitHub only lists the first 3000 files of a pull request so we cannot fully check very large pull requests.
+    // In any case, large pull requests deserve a human look before running CI.
+    private static final int MAX_CHANGED_FILES = 1000;
+
     @Inject
     QuarkusGitHubBotConfig quarkusBotConfig;
 
@@ -90,7 +94,7 @@ class ApproveWorkflow {
     }
 
     private void checkFiles(QuarkusGitHubBotConfigFile quarkusBotConfigFile, GHWorkflowRun workflowRun,
-            ApprovalStatus approval) {
+            ApprovalStatus approval) throws IOException {
         String sha = workflowRun.getHeadSha();
 
         // Now we want to get the pull request we're supposed to be checking.
@@ -111,13 +115,19 @@ class ApproveWorkflow {
             // Only look at PRs whose commit sha matches
             if (sha.equals(pullRequest.getHead().getSha())) {
 
+                // Never automatically approve very large pull requests, whatever the rules are
+                if (pullRequest.getChangedFiles() > MAX_CHANGED_FILES) {
+                    approval.shouldNotApprove = true;
+                    return;
+                }
+
                 for (QuarkusGitHubBotConfigFile.WorkflowApprovalRule rule : quarkusBotConfigFile.workflows.rules) {
-                    // We allow if the files or directories match the allow rule ...
-                    if (matchRuleFromChangedFiles(pullRequest, rule.allow)) {
+                    // We allow if all the changed files match the allow rule ...
+                    if (matchRuleFromChangedFiles(pullRequest, rule.allow, true)) {
                         approval.shouldApprove = true;
                     }
-                    // ... unless we also match the unless rule
-                    if (matchRuleFromChangedFiles(pullRequest, rule.unless)) {
+                    // ... unless any of the changed files matches the unless rule
+                    if (matchRuleFromChangedFiles(pullRequest, rule.unless, false)) {
                         approval.shouldNotApprove = true;
                     }
                 }
@@ -126,7 +136,7 @@ class ApproveWorkflow {
     }
 
     public static boolean matchRuleFromChangedFiles(GHPullRequest pullRequest,
-            QuarkusGitHubBotConfigFile.WorkflowApprovalCondition rule) {
+            QuarkusGitHubBotConfigFile.WorkflowApprovalCondition rule, boolean allFilesMustMatch) {
         // for now, we only use the files but we could also use the other rules at some point
         if (rule == null) {
             return false;
@@ -137,7 +147,9 @@ class ApproveWorkflow {
         }
 
         PullRequestFilesMatcher prMatcher = new PullRequestFilesMatcher(pullRequest);
-        return prMatcher.changedFilesMatch(rule.files);
+        // When allowing, all the changed files must match: a pull request touching an allowed file
+        // must not get approved for the other files it changes.
+        return allFilesMustMatch ? prMatcher.changedFilesOnlyMatch(rule.files) : prMatcher.changedFilesMatch(rule.files);
     }
 
     private boolean matchRuleForUser(GHRepositoryStatistics.ContributorStats stats,
